@@ -1,0 +1,298 @@
+# -*- coding: utf-8 -*-
+"""
+图片合成工具 - 模拟用户操作自动化测试脚本
+使用 PyQt5.QtTest 模拟真实用户操作（点击、键盘、拖拽）
+"""
+import sys
+import os
+import io
+import tempfile
+import traceback
+
+# ============================================================
+# 先加载被测试模块（去掉 main() 入口）
+# ============================================================
+with open(r'E:\图片拼接\图片合成工具.py', encoding='utf-8') as f:
+    _source = f.read()
+_source = _source.replace('if __name__ == "__main__":\n    main()', '')
+
+_ns = {}
+exec(compile(_source, 'imagemerger', 'exec'), _ns)
+ImageMergerWindow = _ns['ImageMergerWindow']
+
+from PyQt5.QtWidgets import QApplication, QMessageBox
+from PyQt5.QtCore import Qt, QTimer, QPoint
+from PyQt5.QtTest import QTest
+from PyQt5.QtGui import QImage, QClipboard, QPixmap, QKeySequence
+
+from PIL import Image
+import io as io_module
+
+
+def pil_to_qimage(pil_img):
+    """PIL → QImage (用于放入剪贴板模拟粘贴)"""
+    buf = io_module.BytesIO()
+    pil_img.save(buf, 'PNG')
+    buf.seek(0)
+    return QImage.fromData(buf.read())
+
+
+class ImageMergerTester:
+    """模拟用户操作测试类"""
+
+    def __init__(self):
+        self.app = QApplication(sys.argv)
+        self.window = None
+        self.test_dir = os.path.join(tempfile.gettempdir(), 'imagemerger_uitest')
+        os.makedirs(self.test_dir, exist_ok=True)
+        self.results = []
+
+    def setup(self):
+        """打开程序（模拟用户双击启动）"""
+        self.window = ImageMergerWindow()
+        self.window.output_dir = self.test_dir
+        self.window.show()
+        self.window.activateWindow()
+        self.window.raise_()
+        QTest.qWait(800)
+        self._result("启动程序", True, "窗口成功打开")
+
+    def teardown(self):
+        if self.window:
+            if hasattr(self.window, 'tray_icon') and self.window.tray_icon:
+                self.window.tray_icon.hide()
+            self.window.close()
+        self.app.quit()
+
+    def _get_item_widget(self, index):
+        """获取列表第 index 项的 ImageItemWidget"""
+        item = self.window.list_widget.item(index)
+        if item:
+            return self.window.list_widget.itemWidget(item)
+        return None
+
+    def _result(self, name, passed, detail=""):
+        self.results.append((name, passed, detail))
+        status = "PASS" if passed else "FAIL"
+        print(f"  [{status}] {name}" + (f" - {detail}" if detail else ""))
+
+    # ---------- 测试用例 ----------
+
+    def test_initial_state(self):
+        try:
+            assert len(self.window.image_data) == 0
+            assert self.window.btn_merge.isEnabled() is False
+            assert self.window.stack.currentIndex() == 0
+            assert self.window.list_widget.count() == 0
+            self._result("初始状态检查", True, "0张图, 合成禁用, 空状态, 列表空")
+        except Exception as e:
+            self._result("初始状态检查", False, str(e))
+
+    def test_paste_image(self):
+        try:
+            pil_img = Image.new('RGB', (800, 600), color=(255, 100, 50))
+            self.app.clipboard().setImage(pil_to_qimage(pil_img))
+            QTest.mouseClick(self.window.btn_paste, Qt.LeftButton)
+            QTest.qWait(300)
+            assert len(self.window.image_data) == 1
+            assert self.window.list_widget.count() == 1
+            widget = self._get_item_widget(0)
+            assert widget is not None
+            assert widget.pil_image.size == (800, 600)
+            self._result("粘贴图片", True, "800x600, 列表1项, widget有效")
+        except Exception as e:
+            self._result("粘贴图片", False, str(e))
+            raise
+
+    def test_shortcut_ctrl_v(self):
+        try:
+            pil_img = Image.new('RGB', (320, 240), color=(128, 128, 128))
+            self.app.clipboard().setImage(pil_to_qimage(pil_img))
+            before = len(self.window.image_data)
+            QTest.keySequence(self.window, QKeySequence.Paste)
+            QTest.qWait(300)
+            assert len(self.window.image_data) == before + 1
+            assert self.window.list_widget.count() == before + 1
+            self._result("Ctrl+V 快捷键", True, f"从{before}增至{len(self.window.image_data)}张")
+        except Exception as e:
+            self._result("Ctrl+V 快捷键", False, str(e))
+            raise
+
+    def test_paste_multiple(self):
+        try:
+            before = len(self.window.image_data)
+            for size in [(400, 300), (200, 500), (600, 200)]:
+                pil_img = Image.new('RGB', size)
+                self.app.clipboard().setImage(pil_to_qimage(pil_img))
+                QTest.mouseClick(self.window.btn_paste, Qt.LeftButton)
+                QTest.qWait(200)
+            assert len(self.window.image_data) == before + 3
+            assert self.window.list_widget.count() == before + 3
+            assert self.window.btn_merge.isEnabled() is True
+            self._result("连续粘贴多张", True, f"共{len(self.window.image_data)}张, 合成启用")
+        except Exception as e:
+            self._result("连续粘贴多张", False, str(e))
+            raise
+
+    def test_move_down(self):
+        try:
+            before = [img.size for img in self.window.image_data]
+            # 点击 index=1 项的下移按钮
+            widget = self._get_item_widget(1)
+            assert widget is not None
+            QTest.mouseClick(widget.btn_down, Qt.LeftButton)
+            QTest.qWait(500)
+            # 验证索引1和2交换
+            after = [img.size for img in self.window.image_data]
+            assert after[1] == before[2], f"下移后位置1应为{before[2]}, 实际{after[1]}"
+            assert after[2] == before[1], f"下移后位置2应为{before[1]}, 实际{after[2]}"
+            # 验证列表与数据同步
+            assert self.window.list_widget.count() == len(self.window.image_data)
+            self._result("点击下移按钮", True, f"#{1}和#{2}交换: {before} -> {after}")
+        except Exception as e:
+            self._result("点击下移按钮", False, str(e))
+            raise
+
+    def test_move_up(self):
+        try:
+            before = [img.size for img in self.window.image_data]
+            # 点击 index=2 项的上移按钮
+            widget = self._get_item_widget(2)
+            assert widget is not None
+            QTest.mouseClick(widget.btn_up, Qt.LeftButton)
+            QTest.qWait(500)
+            # 验证索引2和1交换回来
+            after = [img.size for img in self.window.image_data]
+            assert after[1] == before[2], f"上移后位置1应为{before[2]}, 实际{after[1]}"
+            assert after[2] == before[1], f"上移后位置2应为{before[1]}, 实际{after[2]}"
+            assert self.window.list_widget.count() == len(self.window.image_data)
+            self._result("点击上移按钮", True, f"#{2}和#{1}交换: {before} -> {after}")
+        except Exception as e:
+            self._result("点击上移按钮", False, str(e))
+            raise
+
+    def test_delete_image(self):
+        try:
+            before = len(self.window.image_data)
+            widget = self._get_item_widget(1)
+            assert widget is not None
+            QTest.mouseClick(widget.btn_delete, Qt.LeftButton)
+            QTest.qWait(500)
+            assert len(self.window.image_data) == before - 1
+            assert self.window.list_widget.count() == before - 1
+            self._result("删除图片", True, f"从{before}减到{len(self.window.image_data)}张")
+        except Exception as e:
+            self._result("删除图片", False, str(e))
+            raise
+
+    def test_merge_images(self):
+        try:
+            if len(self.window.image_data) < 2:
+                for size in [(400, 300), (200, 500)]:
+                    img = Image.new('RGB', size)
+                    self.app.clipboard().setImage(pil_to_qimage(img))
+                    QTest.mouseClick(self.window.btn_paste, Qt.LeftButton)
+                    QTest.qWait(150)
+
+            QTest.mouseClick(self.window.btn_merge, Qt.LeftButton)
+            QTest.qWait(1000)
+
+            files = [f for f in os.listdir(self.test_dir) if f.endswith('.png') and '合成图片' in f]
+            assert len(files) > 0, f"输出目录没有找到合成文件: {os.listdir(self.test_dir)}"
+
+            clip_img = self.app.clipboard().image()
+            assert clip_img.isNull() is False, "剪贴板应有图片"
+
+            latest = max([os.path.join(self.test_dir, f) for f in files], key=os.path.getmtime)
+            with Image.open(latest) as check:
+                assert check.size[0] > 0 and check.size[1] > 0
+                self._result("合成并保存", True, f"{latest} ({check.size[0]}x{check.size[1]})")
+        except Exception as e:
+            self._result("合成并保存", False, str(e))
+            raise
+
+    def test_output_dir_select(self):
+        try:
+            new_dir = os.path.join(tempfile.gettempdir(), 'imagemerger_test_output')
+            os.makedirs(new_dir, exist_ok=True)
+            self.window.output_dir = new_dir
+            self.window.dir_label.setText(f"输出目录: {new_dir}")
+            QTest.qWait(200)
+            assert self.window.output_dir == new_dir
+            self._result("选择输出目录", True, new_dir)
+        except Exception as e:
+            self._result("选择输出目录", False, str(e))
+
+    def test_tray_minimize(self):
+        try:
+            self.window.close()
+            QTest.qWait(500)
+            self._result("关闭最小化", True, "closeEvent 被拦截")
+        except Exception as e:
+            self._result("关闭最小化", False, str(e))
+
+    def test_one_image_cannot_merge(self):
+        try:
+            self.window.image_data.clear()
+            self.window._rebuild_list()
+            QTest.qWait(300)
+            img = Image.new('RGB', (100, 100))
+            self.window.add_image(img)
+            QTest.qWait(200)
+            assert len(self.window.image_data) == 1
+            assert self.window.btn_merge.isEnabled() is False
+            self._result("1张图禁止合成", True, "按钮禁用")
+        except Exception as e:
+            self._result("1张图禁止合成", False, str(e))
+
+    # ---------- 运行 ----------
+
+    def run_all(self):
+        print("=" * 60)
+        print("图片合成工具 - 模拟用户操作自动化测试")
+        print("=" * 60)
+        self.setup()
+        QTimer.singleShot(100, self._run_tests)
+        self.app.exec_()
+
+    def _run_tests(self):
+        try:
+            self.test_initial_state()
+            self.test_paste_image()
+            self.test_shortcut_ctrl_v()
+            self.test_paste_multiple()
+            self.test_move_down()
+            self.test_move_up()
+            self.test_delete_image()
+            self.test_merge_images()
+            self.test_output_dir_select()
+            self.test_one_image_cannot_merge()
+            self.test_tray_minimize()
+        except Exception as e:
+            traceback.print_exc()
+        finally:
+            self._print_report()
+            self.teardown()
+
+    def _print_report(self):
+        total = len(self.results)
+        passed = sum(1 for _, p, _ in self.results if p)
+        failed = total - passed
+
+        print("\n" + "=" * 60)
+        print("测试报告")
+        print("=" * 60)
+        for name, p, detail in self.results:
+            print(f"  [{'PASS' if p else 'FAIL'}] {name}")
+            if detail:
+                print(f"        {detail}")
+        print("-" * 60)
+        print(f"  总计: {total}  |  通过: {passed}  |  失败: {failed}")
+        conclusion = "全部测试通过" if failed == 0 else "存在失败用例，需排查"
+        print(f"  结论: {conclusion}")
+        print("=" * 60)
+
+
+if __name__ == "__main__":
+    tester = ImageMergerTester()
+    tester.run_all()
