@@ -43,9 +43,15 @@ import io
 # 拖拽排序支持的列表控件
 # ============================================================
 class DragListWidget(QListWidget):
-    """支持内部拖拽排序的列表控件"""
+    """支持内部拖拽排序 + 外部文件拖入的列表控件"""
 
     orderChanged = pyqtSignal()
+    externalFilesDropped = pyqtSignal(list)  # list of QUrl
+
+    # 支持的图片扩展名
+    IMAGE_EXTENSIONS = frozenset({
+        '.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.tiff', '.tif', '.bmp'
+    })
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -72,16 +78,88 @@ class DragListWidget(QListWidget):
             QListWidget::item:selected {
                 background: transparent;
             }
+            /* 拖放指示器样式 */
+            QListWidget::drop-indicator {
+                border: none;
+                border-top: 3px solid #4096ff;
+                width: 100%;
+            }
         """)
 
+    # ---------- 外部文件拖放 ----------
+
+    def dragEnterEvent(self, event):
+        """接受外部图片文件拖入"""
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    ext = os.path.splitext(url.toLocalFile())[1].lower()
+                    if ext in self.IMAGE_EXTENSIONS:
+                        event.acceptProposedAction()
+                        return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
     def dropEvent(self, event):
-        """拖拽放下后更新顺序"""
-        super().dropEvent(event)
-        self.orderChanged.emit()
-        # 滚动到当前项
-        current = self.currentItem()
-        if current:
-            self.scrollToItem(current, QAbstractItemView.EnsureVisible)
+        if event.mimeData().hasUrls():
+            self.externalFilesDropped.emit(event.mimeData().urls())
+            event.acceptProposedAction()
+        else:
+            super().dropEvent(event)
+            self.orderChanged.emit()
+            # 滚动到当前项
+            current = self.currentItem()
+            if current:
+                self.scrollToItem(current, QAbstractItemView.EnsureVisible)
+
+    # ---------- 自定义拖拽外观（手机图标风格） ----------
+
+    def startDrag(self, supportedActions):
+        """自定义拖拽视觉效果：抓取 widget 截图作为拖拽图像"""
+        item = self.currentItem()
+        if item:
+            widget = self.itemWidget(item)
+            if widget:
+                try:
+                    # 抓取当前 widget 外观
+                    pixmap = widget.grab()
+                    if pixmap.isNull():
+                        super().startDrag(supportedActions)
+                        return
+                    # 略放大并加阴影效果
+                    w, h = pixmap.width(), pixmap.height()
+                    scale = 1.05
+                    scaled = pixmap.scaled(
+                        int(w * scale), int(h * scale),
+                        Qt.KeepAspectRatio, Qt.SmoothTransformation
+                    )
+                    # 绘制带阴影的半透明拖拽图像
+                    drag_pix = QPixmap(scaled.size() + QSize(8, 8))
+                    drag_pix.fill(Qt.transparent)
+                    painter = QPainter(drag_pix)
+                    painter.setRenderHint(QPainter.Antialiasing)
+                    # 阴影
+                    painter.setBrush(QColor(0, 0, 0, 50))
+                    painter.setPen(Qt.NoPen)
+                    painter.drawRoundedRect(4, 4, scaled.width(), scaled.height(), 6, 6)
+                    # 半透明内容
+                    painter.setOpacity(0.9)
+                    painter.drawPixmap(0, 0, scaled)
+                    painter.end()
+                    # 创建拖拽对象
+                    drag = QDrag(self)
+                    drag.setPixmap(drag_pix)
+                    drag.setHotSpot(QPoint(drag_pix.width() // 2, drag_pix.height() // 2))
+                    drag.exec_(supportedActions)
+                    return
+                except Exception:
+                    pass
+        super().startDrag(supportedActions)
 
 
 # ============================================================
@@ -213,11 +291,10 @@ class ImageItemWidget(QFrame):
 
     def _get_image_name(self):
         """获取图片的显示名称"""
-        # 如果有文件名属性
-        name = getattr(self, "_filename", None)
+        name = getattr(self.pil_image, "_filename", None)
         if name:
             return name
-        return f"剪贴板图片"
+        return "剪贴板图片"
 
     def update_thumbnail(self):
         """更新缩略图显示"""
@@ -389,6 +466,7 @@ class ImageMergerWindow(QMainWindow):
         # 图片列表
         self.list_widget = DragListWidget()
         self.list_widget.orderChanged.connect(self.on_order_changed)
+        self.list_widget.externalFilesDropped.connect(self._on_external_files_dropped)
 
         # 空状态提示
         self.empty_label = QLabel(
@@ -531,6 +609,27 @@ class ImageMergerWindow(QMainWindow):
         self.image_data.append(pil_image)
         self._rebuild_list()
 
+    def _on_external_files_dropped(self, urls):
+        """处理从外部拖入的图片文件"""
+        added = 0
+        for url in urls:
+            if url.isLocalFile():
+                file_path = url.toLocalFile()
+                ext = os.path.splitext(file_path)[1].lower()
+                if ext in DragListWidget.IMAGE_EXTENSIONS:
+                    try:
+                        pil_image = Image.open(file_path)
+                        pil_image.load()  # 先加载像素数据再操作
+                        pil_image = pil_image.copy()
+                        pil_image.load()  # 确保 copy 后的数据独立于文件
+                        pil_image._filename = os.path.basename(file_path)
+                        self.add_image(pil_image)
+                        added += 1
+                    except Exception as e:
+                        print(f"加载图片失败: {file_path} - {e}")
+        if added > 0:
+            self.status_bar.showMessage(f"已拖入 {added} 张图片", 3000)
+
     def remove_image(self, pil_image):
         """删除某张图片"""
         for i, img in enumerate(self.image_data):
@@ -546,7 +645,9 @@ class ImageMergerWindow(QMainWindow):
             if img is pil_image and i > 0:
                 self.image_data[i], self.image_data[i - 1] = self.image_data[i - 1], self.image_data[i]
                 self._rebuild_list()
-                self.status_bar.showMessage("已调整顺序", 2000)
+                self.list_widget.scrollToItem(self.list_widget.item(i - 1), QAbstractItemView.EnsureVisible)
+                self._highlight_item(self.list_widget.item(i - 1))
+                self.status_bar.showMessage("已上移", 2000)
                 break
 
     def move_image_down(self, pil_image):
@@ -555,7 +656,9 @@ class ImageMergerWindow(QMainWindow):
             if img is pil_image and i < len(self.image_data) - 1:
                 self.image_data[i], self.image_data[i + 1] = self.image_data[i + 1], self.image_data[i]
                 self._rebuild_list()
-                self.status_bar.showMessage("已调整顺序", 2000)
+                self.list_widget.scrollToItem(self.list_widget.item(i + 1), QAbstractItemView.EnsureVisible)
+                self._highlight_item(self.list_widget.item(i + 1))
+                self.status_bar.showMessage("已下移", 2000)
                 break
 
     def clear_all(self):
@@ -584,6 +687,11 @@ class ImageMergerWindow(QMainWindow):
             self.image_data = new_order
             self._renumber()
             self._update_ui_state()
+            # 高亮动画
+            current = self.list_widget.currentItem()
+            if current:
+                self.list_widget.scrollToItem(current, QAbstractItemView.EnsureVisible)
+                self._highlight_item(current)
 
     def _rebuild_list(self):
         """完全重建列表（先销毁所有 widget，再根据 image_data 新建）"""
@@ -614,6 +722,23 @@ class ImageMergerWindow(QMainWindow):
             widget = self.list_widget.itemWidget(item)
             if widget:
                 widget.update_index(i)
+
+    def _highlight_item(self, item):
+        """对指定条目做闪烁高亮动画"""
+        widget = self.list_widget.itemWidget(item)
+        if not widget:
+            return
+        original_bg = widget.styleSheet()
+        widget.setStyleSheet(original_bg + """
+            ImageItemWidget {
+                border: 2px solid #4096ff;
+                background: #e6f4ff;
+            }
+        """)
+        def restore():
+            if widget:  # widget might be destroyed
+                widget.setStyleSheet(original_bg)
+        QTimer.singleShot(400, restore)
 
     def _update_ui_state(self):
         """更新界面状态"""

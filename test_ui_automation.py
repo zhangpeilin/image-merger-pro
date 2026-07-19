@@ -325,6 +325,92 @@ class ImageMergerTester:
         except Exception as e:
             self._result("退出按钮", False, str(e))
 
+    # ---------- 新增功能测试 ----------
+
+    def test_external_file_drop(self):
+        try:
+            # 创建临时图片文件
+            import tempfile as tf_mod
+            tmp_img = Image.new('RGB', (300, 200), color=(0, 200, 100))
+            tmp_path = os.path.join(tf_mod.gettempdir(), 'imagemerger_test_drop.png')
+            tmp_img.save(tmp_path)
+            assert os.path.exists(tmp_path)
+
+            before = len(self.window.image_data)
+            # 构造 URL 列表模拟外部拖入
+            from PyQt5.QtCore import QUrl
+            urls = [QUrl.fromLocalFile(tmp_path)]
+            self.window._on_external_files_dropped(urls)
+            QTest.qWait(300)
+
+            assert len(self.window.image_data) == before + 1
+            # 验证文件名被记录
+            assert hasattr(self.window.image_data[-1], '_filename')
+            assert self.window.image_data[-1]._filename == 'imagemerger_test_drop.png'
+
+            # 验证 widget 显示正确的文件名
+            widget = self._get_item_widget(len(self.window.image_data) - 1)
+            assert widget is not None
+            assert 'imagemerger_test_drop' in widget.name_label.text()
+
+            # 清理临时文件
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+            self._result("外部拖入文件", True, f"添加1张, 文件名正确: {self.window.image_data[-1]._filename}")
+        except Exception as e:
+            self._result("外部拖入文件", False, str(e))
+            raise
+
+    def test_highlight_no_crash(self):
+        try:
+            if len(self.window.image_data) < 1:
+                img = Image.new('RGB', (100, 100))
+                self.window.add_image(img)
+                QTest.qWait(200)
+
+            item = self.window.list_widget.item(0)
+            assert item is not None
+            self.window._highlight_item(item)
+            QTest.qWait(600)  # 等动画完成
+            self._result("高亮动画无崩溃", True, "_highlight_item 正常执行")
+        except Exception as e:
+            self._result("高亮动画无崩溃", False, str(e))
+            raise
+
+    def test_move_button_highlight(self):
+        """验证上下移动按钮触发高亮动画"""
+        try:
+            if len(self.window.image_data) < 3:
+                for s in [(400, 300), (200, 300), (300, 400)]:
+                    img = Image.new('RGB', s)
+                    self.window.add_image(img)
+                    QTest.qWait(100)
+
+            # 记录移动前的数据
+            before = [img.size for img in self.window.image_data]
+
+            # 点击中间项的下移按钮
+            widget = self._get_item_widget(1)
+            assert widget is not None
+            QTest.mouseClick(widget.btn_down, Qt.LeftButton)
+            QTest.qWait(500)  # 等高亮动画
+
+            # 验证 #1 和 #2 交换
+            after = [img.size for img in self.window.image_data]
+            assert after[1] == before[2], f"下移后 #1 应为 {before[2]}, 实际 {after[1]}"
+            assert after[2] == before[1], f"下移后 #2 应为 {before[1]}, 实际 {after[2]}"
+
+            # 验证存在 widget（_rebuild_list 后 widget 正常）
+            assert self._get_item_widget(1) is not None
+            assert self._get_item_widget(2) is not None
+
+            self._result("移动按钮高亮", True, f"#{1}和#{2}交换: {before} -> {after}")
+        except Exception as e:
+            self._result("移动按钮高亮", False, str(e))
+            raise
+
     # ---------- 运行 ----------
 
     def run_all(self):
@@ -349,6 +435,9 @@ class ImageMergerTester:
             self.test_one_image_cannot_merge()
             self.test_thumbnail_preview()
             self.test_rapid_preview_clicks()
+            self.test_external_file_drop()
+            self.test_highlight_no_crash()
+            self.test_move_button_highlight()
             self.test_tray_minimize()
             self.test_exit_button()
         except Exception as e:
