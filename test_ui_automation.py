@@ -266,11 +266,50 @@ class ImageMergerTester:
             assert self.window._preview_dialog.isVisible()
 
             # 关闭预览
-            self.window._preview_dialog.close()
+            self.window._preview_dialog._do_close()
             QTest.qWait(200)
             self._result("点击缩略图预览", True, "预览窗口弹出并正常关闭")
         except Exception as e:
             self._result("点击缩略图预览", False, str(e))
+            raise
+
+    def test_rapid_preview_clicks(self):
+        try:
+            if len(self.window.image_data) < 1:
+                img = Image.new('RGB', (400, 300))
+                self.window.add_image(img)
+                QTest.qWait(200)
+
+            widget = self._get_item_widget(0)
+            assert widget is not None
+
+            # 反复快速点击同一张图 10 次
+            for i in range(10):
+                QTest.mouseClick(widget.thumb_label, Qt.LeftButton)
+                QTest.qWait(80)
+                dlg = self.window._preview_dialog
+                assert dlg is not None, f'第{i+1}次预览窗口为 None'
+                assert dlg.isVisible(), f'第{i+1}次预览窗口不可见'
+                if i % 2 == 0:
+                    dlg._do_close()
+                    QTest.qWait(80)
+
+            # 最终状态检查
+            assert self.window._preview_dialog is not None
+            if self.window._preview_dialog.isVisible():
+                self.window._preview_dialog._do_close()
+            QTest.qWait(200)
+
+            # 再次打开确认状态正常
+            QTest.mouseClick(widget.thumb_label, Qt.LeftButton)
+            QTest.qWait(300)
+            assert self.window._preview_dialog.isVisible()
+            self.window._preview_dialog._do_close()
+            QTest.qWait(200)
+
+            self._result("反复点击预览", True, "10次快速连点未崩溃")
+        except Exception as e:
+            self._result("反复点击预览", False, str(e))
             raise
 
     def test_exit_button(self):
@@ -309,6 +348,7 @@ class ImageMergerTester:
             self.test_output_dir_select()
             self.test_one_image_cannot_merge()
             self.test_thumbnail_preview()
+            self.test_rapid_preview_clicks()
             self.test_tray_minimize()
             self.test_exit_button()
         except Exception as e:

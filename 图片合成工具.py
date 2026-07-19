@@ -644,11 +644,21 @@ class ImageMergerWindow(QMainWindow):
     # ---------- 图片预览 ----------
 
     def _show_preview(self, pil_image):
-        """显示图片预览弹窗"""
+        """显示图片预览（复用窗口，不反复重建）"""
         if hasattr(self, '_preview_dialog') and self._preview_dialog is not None:
-            self._preview_dialog.close()
-        self._preview_dialog = PreviewDialog(pil_image, self)
-        self._preview_dialog.show()
+            dlg = self._preview_dialog
+            if not dlg.isVisible():
+                dlg.update_image(pil_image)
+                dlg.show()
+            else:
+                # 同一张图则激活窗口，不同图才更新
+                if dlg.pil_image is not pil_image:
+                    dlg.update_image(pil_image)
+                dlg.raise_()
+                dlg.activateWindow()
+        else:
+            self._preview_dialog = PreviewDialog(pil_image, self)
+            self._preview_dialog.show()
 
     # ---------- 合成操作 ----------
 
@@ -787,16 +797,15 @@ class ImageMergerWindow(QMainWindow):
 # 图片预览弹窗
 # ============================================================
 class PreviewDialog(QDialog):
-    """图片预览窗口，可调整大小、图片自适应、点击/Esc/标题栏关闭"""
+    """图片预览窗口，可调整大小、图片自适应、点击/Esc/标题栏关闭（复用，不销毁）"""
 
     def __init__(self, pil_image, parent=None):
         super().__init__(parent)
         self.pil_image = pil_image
         self.setWindowTitle("图片预览 - 点击图片关闭 或 按 Esc")
-        self.setAttribute(Qt.WA_DeleteOnClose)
         self.setMinimumSize(300, 200)
 
-        # 屏幕尺寸的 80% 作为初始窗口大小
+        # 屏幕尺寸的 75% 作为初始窗口大小
         screen = QApplication.primaryScreen().size()
         init_w = int(screen.width() * 0.75)
         init_h = int(screen.height() * 0.75)
@@ -812,10 +821,10 @@ class PreviewDialog(QDialog):
         self.image_label.setAlignment(Qt.AlignCenter)
         self.image_label.setCursor(Qt.PointingHandCursor)
         self.image_label.setStyleSheet("background: transparent;")
-        # 点击图片关闭
-        self.image_label.mousePressEvent = lambda e: self.close()
+        # 点击图片关闭（隐藏）
+        self.image_label.mousePressEvent = lambda e: self._do_close()
         # Esc 关闭
-        QShortcut(Qt.Key_Escape, self).activated.connect(self.close)
+        QShortcut(Qt.Key_Escape, self).activated.connect(self._do_close)
 
         self.scroll.setWidget(self.image_label)
 
@@ -844,6 +853,20 @@ class PreviewDialog(QDialog):
         # 窗口居中
         center = QApplication.primaryScreen().availableGeometry().center()
         self.move(center.x() - self.width() // 2, center.y() - self.height() // 2)
+
+    def update_image(self, pil_image):
+        """更新显示的图片（复用窗口，不重建）"""
+        self.pil_image = pil_image
+        self._update_pixmap()
+
+    def _do_close(self):
+        """关闭时隐藏而非销毁（窗口可复用）"""
+        self.hide()
+
+    def closeEvent(self, event):
+        """标题栏关闭按钮：隐藏而非销毁"""
+        self.hide()
+        event.ignore()
 
     def _update_pixmap(self):
         """根据当前窗口大小渲染图片"""
