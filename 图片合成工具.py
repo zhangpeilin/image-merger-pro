@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import (
     QMenu, QAction, QDialog, QCheckBox, QStackedWidget,
     QSystemTrayIcon
 )
-from PyQt5.QtCore import Qt, QSize, QMimeData, pyqtSignal, QByteArray, QDataStream, QIODevice, QPoint, QRect, QTimer, QBuffer
+from PyQt5.QtCore import Qt, QSize, QMimeData, pyqtSignal, QByteArray, QDataStream, QIODevice, QPoint, QRect, QTimer, QBuffer, QEvent
 from PyQt5.QtGui import (
     QPixmap, QImage, QClipboard, QPalette, QKeySequence, QFont, QColor,
     QDrag, QPainter, QBrush, QPen, QIcon, QMovie, QLinearGradient,
@@ -53,6 +53,10 @@ class DragListWidget(QListWidget):
         '.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.tiff', '.tif', '.bmp'
     })
 
+    # ---------- 外部文件拖放 ----------
+    # 注：QAbstractScrollArea 通过 viewport 处理拖放事件，直接在 QListWidget 上
+    # 重写 dragEnterEvent 等方法不可靠。改用 viewport 事件过滤器。
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setDragDropMode(QAbstractItemView.InternalMove)
@@ -64,6 +68,9 @@ class DragListWidget(QListWidget):
         self.setSpacing(4)
         self.setAutoScroll(True)
         self.setAutoScrollMargin(20)
+        # 安装 viewport 事件过滤器以捕获外部文件拖放
+        self.viewport().setAcceptDrops(True)
+        self.viewport().installEventFilter(self)
         # 样式：hover 高亮表示可拖拽
         self.setStyleSheet("""
             QListWidget {
@@ -85,81 +92,72 @@ class DragListWidget(QListWidget):
                 width: 100%;
             }
         """)
+        # force re-layout to apply viewport drag settings
+        self.updateGeometry()
 
-    # ---------- 外部文件拖放 ----------
+    def eventFilter(self, obj, event):
+        """捕获 viewport 拖放事件以处理外部文件"""
+        if obj is self.viewport() and event.type() in (
+            QEvent.DragEnter, QEvent.DragMove, QEvent.Drop
+        ):
+            mime = event.mimeData()
+            if mime and mime.hasUrls():
+                # 外部文件拖放
+                if event.type() == QEvent.DragEnter or event.type() == QEvent.DragMove:
+                    for url in mime.urls():
+                        if url.isLocalFile():
+                            ext = os.path.splitext(url.toLocalFile())[1].lower()
+                            if ext in self.IMAGE_EXTENSIONS:
+                                event.setDropAction(Qt.CopyAction)
+                                event.accept()
+                                return True
+                    event.ignore()
+                    return True
+                elif event.type() == QEvent.Drop:
+                    self.externalFilesDropped.emit(mime.urls())
+                    event.setDropAction(Qt.CopyAction)
+                    event.accept()
+                    return True
+            # 不是外部文件，让 Qt 默认处理（包括 InternalMove）
+            return False
+        return super().eventFilter(obj, event)
+
+    # 保留 dragEnterEvent/dragMoveEvent/dropEvent 覆盖以防 viewport 不转发
+    # （即使安装了事件过滤器，某些 Qt 版本仍会调用这些方法）
 
     def dragEnterEvent(self, event):
-        """接受外部图片文件拖入"""
         if event.mimeData().hasUrls():
             for url in event.mimeData().urls():
                 if url.isLocalFile():
                     ext = os.path.splitext(url.toLocalFile())[1].lower()
                     if ext in self.IMAGE_EXTENSIONS:
-                        event.acceptProposedAction()
+                        event.setDropAction(Qt.CopyAction)
+                        event.accept()
                         return
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
         if event.mimeData().hasUrls():
-            event.acceptProposedAction()
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
         else:
             super().dragMoveEvent(event)
 
     def dropEvent(self, event):
         if event.mimeData().hasUrls():
             self.externalFilesDropped.emit(event.mimeData().urls())
-            event.acceptProposedAction()
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
         else:
             super().dropEvent(event)
             self.orderChanged.emit()
-            # 滚动到当前项
             current = self.currentItem()
             if current:
                 self.scrollToItem(current, QAbstractItemView.EnsureVisible)
 
     # ---------- 自定义拖拽外观（手机图标风格） ----------
-
-    def startDrag(self, supportedActions):
-        """自定义拖拽视觉效果：抓取 widget 截图作为拖拽图像"""
-        item = self.currentItem()
-        if item:
-            widget = self.itemWidget(item)
-            if widget:
-                try:
-                    # 抓取当前 widget 外观
-                    pixmap = widget.grab()
-                    if pixmap.isNull():
-                        super().startDrag(supportedActions)
-                        return
-                    # 略放大并加阴影效果
-                    w, h = pixmap.width(), pixmap.height()
-                    scale = 1.05
-                    scaled = pixmap.scaled(
-                        int(w * scale), int(h * scale),
-                        Qt.KeepAspectRatio, Qt.SmoothTransformation
-                    )
-                    # 绘制带阴影的半透明拖拽图像
-                    drag_pix = QPixmap(scaled.size() + QSize(8, 8))
-                    drag_pix.fill(Qt.transparent)
-                    painter = QPainter(drag_pix)
-                    painter.setRenderHint(QPainter.Antialiasing)
-                    # 阴影
-                    painter.setBrush(QColor(0, 0, 0, 50))
-                    painter.setPen(Qt.NoPen)
-                    painter.drawRoundedRect(4, 4, scaled.width(), scaled.height(), 6, 6)
-                    # 半透明内容
-                    painter.setOpacity(0.9)
-                    painter.drawPixmap(0, 0, scaled)
-                    painter.end()
-                    # 创建拖拽对象
-                    drag = QDrag(self)
-                    drag.setPixmap(drag_pix)
-                    drag.setHotSpot(QPoint(drag_pix.width() // 2, drag_pix.height() // 2))
-                    drag.exec_(supportedActions)
-                    return
-                except Exception:
-                    pass
-        super().startDrag(supportedActions)
+    # 注：不重写 startDrag，使用 Qt 默认拖拽外观以保证 InternalMove 正常工作。
+    # 视觉反馈通过 drop-indicator 样式和下放后的 _highlight_item 动画实现。
 
 
 # ============================================================
@@ -735,8 +733,10 @@ class ImageMergerWindow(QMainWindow):
                 background: #e6f4ff;
             }
         """)
+        from PyQt5 import sip
         def restore():
-            if widget:  # widget might be destroyed
+            # 检查 C++ 对象是否已被销毁（_rebuild_list 可能已清除）
+            if not sip.isdeleted(widget):
                 widget.setStyleSheet(original_bg)
         QTimer.singleShot(400, restore)
 
