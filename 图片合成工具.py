@@ -93,6 +93,7 @@ class ImageItemWidget(QFrame):
     removeRequested = pyqtSignal(object)
     moveUpRequested = pyqtSignal(object)
     moveDownRequested = pyqtSignal(object)
+    previewRequested = pyqtSignal(object)
 
     def __init__(self, pil_image, index=0, parent=None):
         super().__init__(parent)
@@ -151,6 +152,8 @@ class ImageItemWidget(QFrame):
             }
         """)
         self.update_thumbnail()
+        self.thumb_label.mousePressEvent = self._on_thumb_click
+        self.thumb_label.setCursor(Qt.PointingHandCursor)
 
         # 图片信息
         info_layout = QVBoxLayout()
@@ -228,6 +231,10 @@ class ImageItemWidget(QFrame):
         """更新序号"""
         self.index = new_index
         self.index_label.setText(f"#{new_index + 1}")
+
+    def _on_thumb_click(self, event):
+        """点击缩略图时请求预览原图"""
+        self.previewRequested.emit(self.pil_image)
 
     @staticmethod
     def _pil_to_qimage(pil_img):
@@ -354,6 +361,25 @@ class ImageMergerWindow(QMainWindow):
         self.btn_merge.clicked.connect(self.merge_images)
         toolbar.addWidget(self.btn_merge)
 
+        # 弹性空间，将退出按钮推到右侧
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        toolbar.addWidget(spacer)
+
+        # 退出按钮
+        self.btn_exit = QPushButton("✕ 退出程序")
+        self.btn_exit.setStyleSheet("""
+            QPushButton {
+                color: #ff4d4f;
+                border-color: #ffccc7;
+            }
+            QPushButton:hover {
+                background: #fff2f0;
+            }
+        """)
+        self.btn_exit.clicked.connect(self._quit_app)
+        toolbar.addWidget(self.btn_exit)
+
         # ========== 中央图片列表 ==========
         # 提示文字
         self.header_label = QLabel("已添加 0 张图片 (拖拽可排序)")
@@ -466,12 +492,6 @@ class ImageMergerWindow(QMainWindow):
         """点击关闭按钮时最小化到托盘而不是退出"""
         if self.tray_icon and self.tray_icon.isVisible():
             self.hide()
-            self.tray_icon.showMessage(
-                "图片合成工具",
-                "程序已最小化到系统托盘，双击图标可恢复窗口",
-                QSystemTrayIcon.Information,
-                2000
-            )
             event.ignore()
         else:
             event.accept()
@@ -576,6 +596,7 @@ class ImageMergerWindow(QMainWindow):
             widget.removeRequested.connect(self.remove_image)
             widget.moveUpRequested.connect(self.move_image_up)
             widget.moveDownRequested.connect(self.move_image_down)
+            widget.previewRequested.connect(self._show_preview)
 
             item = QListWidgetItem()
             item.setSizeHint(widget.sizeHint())
@@ -619,6 +640,15 @@ class ImageMergerWindow(QMainWindow):
             self.dir_label.setText(f"输出目录: {self.output_dir}")
             self.status_bar.showMessage(f"输出目录已更改: {self.output_dir}", 3000)
 
+    # ---------- 图片预览 ----------
+
+    def _show_preview(self, pil_image):
+        """显示图片预览弹窗"""
+        if hasattr(self, '_preview_dialog') and self._preview_dialog is not None:
+            self._preview_dialog.close()
+        self._preview_dialog = PreviewDialog(pil_image, self)
+        self._preview_dialog.show()
+
     # ---------- 合成操作 ----------
 
     def merge_images(self):
@@ -654,15 +684,6 @@ class ImageMergerWindow(QMainWindow):
         self.status_bar.showMessage(
             f"合成完成: {os.path.basename(save_path)} ({size_str}, {file_size})", 5000
         )
-
-        # 系统托盘通知
-        if QSystemTrayIcon.isSystemTrayAvailable() and self.tray_icon:
-            self.tray_icon.showMessage(
-                "合成完成",
-                f"已保存: {os.path.basename(save_path)} ({size_str}, {file_size})\n图片已复制到剪贴板",
-                QSystemTrayIcon.Information,
-                3000
-            )
 
     def _merge(self, images):
         """
@@ -759,6 +780,52 @@ class ImageMergerWindow(QMainWindow):
                 return f"{size:.1f} {unit}"
             size /= 1024
         return f"{size:.1f} TB"
+
+
+# ============================================================
+# 图片预览弹窗
+# ============================================================
+class PreviewDialog(QDialog):
+    """图片预览弹窗，点击或按 Esc 关闭"""
+
+    def __init__(self, pil_image, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("图片预览")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setStyleSheet("background: #1a1a1a;")
+
+        # PIL → QPixmap
+        qimage = ImageItemWidget._pil_to_qimage(pil_image)
+        pixmap = QPixmap.fromImage(qimage)
+
+        # 缩放适应屏幕（最大 90%）
+        screen = QApplication.primaryScreen().size()
+        max_w = int(screen.width() * 0.9)
+        max_h = int(screen.height() * 0.9)
+        if pixmap.width() > max_w or pixmap.height() > max_h:
+            pixmap = pixmap.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+        label = QLabel()
+        label.setPixmap(pixmap)
+        label.setAlignment(Qt.AlignCenter)
+        label.setCursor(Qt.PointingHandCursor)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(label)
+
+        # 点击任意位置关闭
+        label.mousePressEvent = lambda e: self.close()
+        self.mousePressEvent = lambda e: self.close()
+
+        # Esc 关闭
+        QShortcut(QKeySequence.Escape, self).activated.connect(self.close)
+
+        # 窗口居中
+        self.resize(pixmap.width() + 20, pixmap.height() + 20)
+        center = QApplication.primaryScreen().availableGeometry().center()
+        self.move(center.x() - self.width() // 2, center.y() - self.height() // 2)
 
 
 # ============================================================
