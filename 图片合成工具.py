@@ -787,46 +787,83 @@ class ImageMergerWindow(QMainWindow):
 # 图片预览弹窗
 # ============================================================
 class PreviewDialog(QDialog):
-    """图片预览弹窗，点击或按 Esc 关闭"""
+    """图片预览窗口，可调整大小、图片自适应、点击/Esc/标题栏关闭"""
 
     def __init__(self, pil_image, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("图片预览")
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.pil_image = pil_image
+        self.setWindowTitle("图片预览 - 点击图片关闭 或 按 Esc")
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setStyleSheet("background: #1a1a1a;")
+        self.setMinimumSize(300, 200)
 
-        # PIL → QPixmap
-        qimage = ImageItemWidget._pil_to_qimage(pil_image)
-        pixmap = QPixmap.fromImage(qimage)
-
-        # 缩放适应屏幕（最大 90%）
+        # 屏幕尺寸的 80% 作为初始窗口大小
         screen = QApplication.primaryScreen().size()
-        max_w = int(screen.width() * 0.9)
-        max_h = int(screen.height() * 0.9)
-        if pixmap.width() > max_w or pixmap.height() > max_h:
-            pixmap = pixmap.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        init_w = int(screen.width() * 0.75)
+        init_h = int(screen.height() * 0.75)
+        self.resize(init_w, init_h)
 
-        label = QLabel()
-        label.setPixmap(pixmap)
-        label.setAlignment(Qt.AlignCenter)
-        label.setCursor(Qt.PointingHandCursor)
+        # 图片展示区域（带滚动条，防止图片超出窗口）
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setAlignment(Qt.AlignCenter)
+        self.scroll.setStyleSheet("QScrollArea { background: #1a1a1a; border: none; }")
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(label)
-
-        # 点击任意位置关闭
-        label.mousePressEvent = lambda e: self.close()
-        self.mousePressEvent = lambda e: self.close()
-
+        self.image_label = QLabel()
+        self.image_label.setAlignment(Qt.AlignCenter)
+        self.image_label.setCursor(Qt.PointingHandCursor)
+        self.image_label.setStyleSheet("background: transparent;")
+        # 点击图片关闭
+        self.image_label.mousePressEvent = lambda e: self.close()
         # Esc 关闭
         QShortcut(Qt.Key_Escape, self).activated.connect(self.close)
 
+        self.scroll.setWidget(self.image_label)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.scroll)
+
+        # 底部提示条
+        hint = QLabel("点击图片或按 Esc 关闭")
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setStyleSheet("""
+            background: #2a2a2a;
+            color: #999;
+            font-size: 12px;
+            padding: 4px;
+        """)
+        layout.addWidget(hint)
+
+        # 初始渲染图片
+        self._update_pixmap()
+
+        # 窗口大小变化时重新缩放图片
+        self.resizeEvent = self._on_resize
+
         # 窗口居中
-        self.resize(pixmap.width() + 20, pixmap.height() + 20)
         center = QApplication.primaryScreen().availableGeometry().center()
         self.move(center.x() - self.width() // 2, center.y() - self.height() // 2)
+
+    def _update_pixmap(self):
+        """根据当前窗口大小渲染图片"""
+        if not hasattr(self, 'image_label') or not self.image_label:
+            return
+        # 留出底部提示条和边距
+        usable_w = self.scroll.viewport().width() - 10
+        usable_h = self.scroll.viewport().height() - 10
+        if usable_w < 50 or usable_h < 50:
+            return
+        qimage = ImageItemWidget._pil_to_qimage(self.pil_image)
+        pixmap = QPixmap.fromImage(qimage)
+        if pixmap.width() > usable_w or pixmap.height() > usable_h:
+            pixmap = pixmap.scaled(usable_w, usable_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.image_label.setPixmap(pixmap)
+
+    def _on_resize(self, event):
+        """窗口大小变化时重绘图片"""
+        self._update_pixmap()
+        QDialog.resizeEvent(self, event)
 
 
 # ============================================================
