@@ -485,7 +485,8 @@ class ImageMergerWindow(QMainWindow):
 
     def _quit_app(self):
         """彻底退出程序"""
-        self.tray_icon.hide()
+        if self.tray_icon:
+            self.tray_icon.hide()
         QApplication.quit()
 
     def closeEvent(self, event):
