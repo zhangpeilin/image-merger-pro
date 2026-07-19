@@ -245,6 +245,47 @@ class ImageMergerTester:
         except Exception as e:
             self._result("1张图禁止合成", False, str(e))
 
+    def test_thumbnail_preview(self):
+        try:
+            # 已有前序测试确保至少1张图
+            if len(self.window.image_data) < 1:
+                img = Image.new('RGB', (200, 200))
+                self.window.add_image(img)
+                QTest.qWait(200)
+
+            widget = self._get_item_widget(0)
+            assert widget is not None
+
+            # 点击缩略图
+            QTest.mouseClick(widget.thumb_label, Qt.LeftButton)
+            QTest.qWait(500)
+
+            # 验证预览窗口弹出
+            assert hasattr(self.window, '_preview_dialog')
+            assert self.window._preview_dialog is not None
+            assert self.window._preview_dialog.isVisible()
+
+            # 关闭预览
+            self.window._preview_dialog.close()
+            QTest.qWait(200)
+            self._result("点击缩略图预览", True, "预览窗口弹出并正常关闭")
+        except Exception as e:
+            self._result("点击缩略图预览", False, str(e))
+            raise
+
+    def test_exit_button(self):
+        try:
+            # check() 窗口隐藏可
+            self.window.showNormal()
+            self.window.activateWindow()
+            QTest.qWait(200)
+            assert hasattr(self.window, 'btn_exit')
+            assert self.window.btn_exit.isVisible()
+            assert '退出' in self.window.btn_exit.text()
+            self._result("退出按钮", True, "按钮存在且可见, 文本正确")
+        except Exception as e:
+            self._result("退出按钮", False, str(e))
+
     # ---------- 运行 ----------
 
     def run_all(self):
@@ -267,7 +308,9 @@ class ImageMergerTester:
             self.test_merge_images()
             self.test_output_dir_select()
             self.test_one_image_cannot_merge()
+            self.test_thumbnail_preview()
             self.test_tray_minimize()
+            self.test_exit_button()
         except Exception as e:
             traceback.print_exc()
         finally:

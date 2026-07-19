@@ -821,7 +821,7 @@ class PreviewDialog(QDialog):
         self.mousePressEvent = lambda e: self.close()
 
         # Esc 关闭
-        QShortcut(QKeySequence.Escape, self).activated.connect(self.close)
+        QShortcut(Qt.Key_Escape, self).activated.connect(self.close)
 
         # 窗口居中
         self.resize(pixmap.width() + 20, pixmap.height() + 20)
