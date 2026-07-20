@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import (
     QMenu, QAction, QDialog, QCheckBox, QStackedWidget,
     QSystemTrayIcon
 )
-from PyQt5.QtCore import Qt, QSize, QMimeData, pyqtSignal, QByteArray, QDataStream, QIODevice, QPoint, QRect, QTimer, QBuffer, QEvent
+from PyQt5.QtCore import Qt, QSize, QMimeData, pyqtSignal, QByteArray, QDataStream, QIODevice, QPoint, QRect, QTimer, QBuffer
 from PyQt5.QtGui import (
     QPixmap, QImage, QClipboard, QPalette, QKeySequence, QFont, QColor,
     QDrag, QPainter, QBrush, QPen, QIcon, QMovie, QLinearGradient,
@@ -53,10 +53,6 @@ class DragListWidget(QListWidget):
         '.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.tiff', '.tif', '.bmp'
     })
 
-    # ---------- 外部文件拖放 ----------
-    # 注：QAbstractScrollArea 通过 viewport 处理拖放事件，直接在 QListWidget 上
-    # 重写 dragEnterEvent 等方法不可靠。改用 viewport 事件过滤器。
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setDragDropMode(QAbstractItemView.InternalMove)
@@ -68,10 +64,8 @@ class DragListWidget(QListWidget):
         self.setSpacing(4)
         self.setAutoScroll(True)
         self.setAutoScrollMargin(20)
-        # 安装 viewport 事件过滤器以捕获外部文件拖放
+        # 确保 viewport 也接受拖放（QAbstractScrollArea 的 viewport 可能默认拒绝）
         self.viewport().setAcceptDrops(True)
-        self.viewport().installEventFilter(self)
-        # 样式：hover 高亮表示可拖拽
         self.setStyleSheet("""
             QListWidget {
                 border: none;
@@ -85,47 +79,19 @@ class DragListWidget(QListWidget):
             QListWidget::item:selected {
                 background: transparent;
             }
-            /* 拖放指示器样式 */
             QListWidget::drop-indicator {
                 border: none;
                 border-top: 3px solid #4096ff;
                 width: 100%;
             }
         """)
-        # force re-layout to apply viewport drag settings
-        self.updateGeometry()
 
-    def eventFilter(self, obj, event):
-        """捕获 viewport 拖放事件以处理外部文件"""
-        if obj is self.viewport() and event.type() in (
-            QEvent.DragEnter, QEvent.DragMove, QEvent.Drop
-        ):
-            mime = event.mimeData()
-            if mime and mime.hasUrls():
-                # 外部文件拖放
-                if event.type() == QEvent.DragEnter or event.type() == QEvent.DragMove:
-                    for url in mime.urls():
-                        if url.isLocalFile():
-                            ext = os.path.splitext(url.toLocalFile())[1].lower()
-                            if ext in self.IMAGE_EXTENSIONS:
-                                event.setDropAction(Qt.CopyAction)
-                                event.accept()
-                                return True
-                    event.ignore()
-                    return True
-                elif event.type() == QEvent.Drop:
-                    self.externalFilesDropped.emit(mime.urls())
-                    event.setDropAction(Qt.CopyAction)
-                    event.accept()
-                    return True
-            # 不是外部文件，让 Qt 默认处理（包括 InternalMove）
-            return False
-        return super().eventFilter(obj, event)
-
-    # 保留 dragEnterEvent/dragMoveEvent/dropEvent 覆盖以防 viewport 不转发
-    # （即使安装了事件过滤器，某些 Qt 版本仍会调用这些方法）
+    # ---------- 拖放事件处理 ----------
+    # QAbstractScrollArea 的 viewportEvent 会调用 QListWidget 上的这些虚方法，
+    # 所以在此重写即可捕获所有拖放事件。
 
     def dragEnterEvent(self, event):
+        """接受外部图片文件拖入"""
         if event.mimeData().hasUrls():
             for url in event.mimeData().urls():
                 if url.isLocalFile():
@@ -674,32 +640,37 @@ class ImageMergerWindow(QMainWindow):
         self.status_bar.showMessage("已清空所有图片", 2000)
 
     def on_order_changed(self):
-        """拖拽排序后的处理：根据 QListWidget 的新顺序重建 image_data"""
-        new_order = []
-        for i in range(self.list_widget.count()):
+        """拖拽排序后：从 item.data 读取新顺序，重建 image_data，刷新列表"""
+        count = self.list_widget.count()
+        if count == 0 or count != len(self.image_data):
+            self._rebuild_list()
+            return
+
+        # 从 item.data(Qt.UserRole) 读取新顺序（不依赖 widget，widget 可能已分离）
+        new_indices = []
+        for i in range(count):
             item = self.list_widget.item(i)
-            widget = self.list_widget.itemWidget(item)
-            if widget and hasattr(widget, 'pil_image'):
-                new_order.append(widget.pil_image)
-        if new_order:
-            self.image_data = new_order
-            self._renumber()
-            self._update_ui_state()
-            # 高亮动画
-            current = self.list_widget.currentItem()
-            if current:
-                self.list_widget.scrollToItem(current, QAbstractItemView.EnsureVisible)
-                self._highlight_item(current)
+            if item is None:
+                self._rebuild_list()
+                return
+            idx = item.data(Qt.UserRole)
+            if idx is None or idx < 0 or idx >= len(self.image_data):
+                self._rebuild_list()
+                return
+            new_indices.append(idx)
+
+        # 按新索引重排 image_data
+        self.image_data = [self.image_data[idx] for idx in new_indices]
+
+        # 重建列表以修复 widget 关联（InternalMove 可能分离 widget）
+        self._rebuild_list()
 
     def _rebuild_list(self):
         """完全重建列表（先销毁所有 widget，再根据 image_data 新建）"""
-        # 清空列表（Qt 自动销毁 QListWidgetItem 和关联的 widget）
         self.list_widget.clear()
 
-        # 根据 image_data 重建所有 widget
         for i, pil_img in enumerate(self.image_data):
             widget = ImageItemWidget(pil_img, index=i)
-            # 连接信号（按 PIL 图片对象身份匹配，不用 lambda 闭包捕获 widget）
             widget.removeRequested.connect(self.remove_image)
             widget.moveUpRequested.connect(self.move_image_up)
             widget.moveDownRequested.connect(self.move_image_down)
@@ -707,6 +678,7 @@ class ImageMergerWindow(QMainWindow):
 
             item = QListWidgetItem()
             item.setSizeHint(widget.sizeHint())
+            item.setData(Qt.UserRole, i)  # 保存索引用于拖拽后顺序重排
             self.list_widget.addItem(item)
             self.list_widget.setItemWidget(item, widget)
 
