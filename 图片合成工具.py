@@ -38,6 +38,19 @@ except AttributeError:
     PIL_RESAMPLE = Image.LANCZOS
 import io
 
+# ============================================================
+# Windows 拖放兼容性（管理员模式 UIPI + OLE 初始化）
+# ============================================================
+if sys.platform == 'win32':
+    import ctypes
+    # 允许从低权限进程（如资源管理器）拖放文件到管理员窗口
+    # ChangeWindowMessageFilter 在 Win10+ 已标记为弃用但仍有效
+    try:
+        ctypes.windll.user32.ChangeWindowMessageFilter(0x0233, 1)  # WM_DROPFILES
+        ctypes.windll.user32.ChangeWindowMessageFilter(0x0049, 1)  # WM_COPYGLOBALDATA
+    except Exception:
+        pass
+
 
 # ============================================================
 # 拖拽排序支持的列表控件
@@ -46,9 +59,8 @@ class DragListWidget(QListWidget):
     """支持内部拖拽排序 + 外部文件拖入的列表控件"""
 
     orderChanged = pyqtSignal()
-    externalFilesDropped = pyqtSignal(list)  # list of QUrl
 
-    # 支持的图片扩展名
+    # 支持的图片扩展名（供主窗口使用）
     IMAGE_EXTENSIONS = frozenset({
         '.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.tiff', '.tif', '.bmp'
     })
@@ -66,6 +78,8 @@ class DragListWidget(QListWidget):
         self.setAutoScrollMargin(20)
         # 确保 viewport 也接受拖放（QAbstractScrollArea 的 viewport 可能默认拒绝）
         self.viewport().setAcceptDrops(True)
+        # 强制 viewport 持有独立 HWND，确保 Windows OLE 拖放正确注册
+        self.viewport().setAttribute(Qt.WA_NativeWindow, True)
         self.setStyleSheet("""
             QListWidget {
                 border: none;
@@ -91,35 +105,27 @@ class DragListWidget(QListWidget):
     # 所以在此重写即可捕获所有拖放事件。
 
     def dragEnterEvent(self, event):
-        """接受外部图片文件拖入"""
+        """外部文件拖入由 MainWindow 处理，此处仅内部排序"""
         if event.mimeData().hasUrls():
-            for url in event.mimeData().urls():
-                if url.isLocalFile():
-                    ext = os.path.splitext(url.toLocalFile())[1].lower()
-                    if ext in self.IMAGE_EXTENSIONS:
-                        event.setDropAction(Qt.CopyAction)
-                        event.accept()
-                        return
+            event.ignore()
+            return
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
         if event.mimeData().hasUrls():
-            event.setDropAction(Qt.CopyAction)
-            event.accept()
-        else:
-            super().dragMoveEvent(event)
+            event.ignore()
+            return
+        super().dragMoveEvent(event)
 
     def dropEvent(self, event):
         if event.mimeData().hasUrls():
-            self.externalFilesDropped.emit(event.mimeData().urls())
-            event.setDropAction(Qt.CopyAction)
-            event.accept()
-        else:
-            super().dropEvent(event)
-            self.orderChanged.emit()
-            current = self.currentItem()
-            if current:
-                self.scrollToItem(current, QAbstractItemView.EnsureVisible)
+            event.ignore()
+            return
+        super().dropEvent(event)
+        self.orderChanged.emit()
+        current = self.currentItem()
+        if current:
+            self.scrollToItem(current, QAbstractItemView.EnsureVisible)
 
     # ---------- 自定义拖拽外观（手机图标风格） ----------
     # 注：不重写 startDrag，使用 Qt 默认拖拽外观以保证 InternalMove 正常工作。
@@ -430,7 +436,6 @@ class ImageMergerWindow(QMainWindow):
         # 图片列表
         self.list_widget = DragListWidget()
         self.list_widget.orderChanged.connect(self.on_order_changed)
-        self.list_widget.externalFilesDropped.connect(self._on_external_files_dropped)
 
         # 空状态提示
         self.empty_label = QLabel(
@@ -457,6 +462,11 @@ class ImageMergerWindow(QMainWindow):
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("就绪 - 按 Ctrl+V 粘贴图片")
+
+        # ========== 全局拖放 ==========
+        # 在 MainWindow 级别处理外部文件拖入（QAbstractScrollArea viewport
+        # 在 Windows 上可能不转发拖放事件到 QListWidget 的虚方法）
+        self.setAcceptDrops(True)
 
         # ========== 系统托盘 ==========
         self.tray_icon = None
@@ -552,21 +562,91 @@ class ImageMergerWindow(QMainWindow):
     # ---------- 图片操作 ----------
 
     def paste_from_clipboard(self):
-        """从剪贴板粘贴图片"""
+        """从剪贴板粘贴图片（支持图片数据和文件路径两种模式）"""
         clipboard = QApplication.clipboard()
+
+        # 模式1：直接图片数据
         qimage = clipboard.image()
-        if qimage.isNull():
-            self.status_bar.showMessage("剪贴板中没有图片", 3000)
+        if not qimage.isNull():
+            try:
+                pil_image = self._qimage_to_pil(qimage)
+            except Exception as e:
+                QMessageBox.warning(self, "粘贴失败", f"无法读取剪贴板图片:\n{e}")
+                return
+            self.add_image(pil_image)
+            self.status_bar.showMessage(
+                f"已粘贴图片 ({pil_image.size[0]}×{pil_image.size[1]})", 3000
+            )
             return
 
+        # 模式2：文件路径（从 Explorer 复制文件后 Ctrl+V）
+        mime = clipboard.mimeData()
+        if mime and mime.hasUrls():
+            added = 0
+            for url in mime.urls():
+                if url.isLocalFile():
+                    file_path = url.toLocalFile()
+                    if self._load_image_from_file(file_path):
+                        added += 1
+            if added > 0:
+                self.status_bar.showMessage(f"已粘贴 {added} 张图片", 3000)
+                return
+
+        self.status_bar.showMessage("剪贴板中没有图片", 3000)
+
+    def _load_image_from_file(self, file_path):
+        """从文件加载图片，返回是否成功"""
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext not in DragListWidget.IMAGE_EXTENSIONS:
+            return False
         try:
-            pil_image = self._qimage_to_pil(qimage)
+            pil_image = Image.open(file_path)
+            pil_image.load()
+            pil_image = pil_image.copy()
+            pil_image.load()
+            pil_image._filename = os.path.basename(file_path)
+            self.add_image(pil_image)
+            return True
         except Exception as e:
-            QMessageBox.warning(self, "粘贴失败", f"无法读取剪贴板图片:\n{e}")
-            return
+            print(f"加载图片失败: {file_path} - {e}")
+            return False
 
-        self.add_image(pil_image)
-        self.status_bar.showMessage(f"已粘贴图片 ({pil_image.size[0]}×{pil_image.size[1]})", 3000)
+    def _load_images_from_urls(self, urls):
+        """从 QUrl 列表加载图片，返回成功数量"""
+        added = 0
+        for url in urls:
+            if url.isLocalFile():
+                if self._load_image_from_file(url.toLocalFile()):
+                    added += 1
+        if added > 0:
+            self.status_bar.showMessage(f"已添加 {added} 张图片", 3000)
+        return added
+
+    # ---------- MainWindow 级别拖放（覆盖 QListWidget viewport 的局限性）----------
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    ext = os.path.splitext(url.toLocalFile())[1].lower()
+                    if ext in DragListWidget.IMAGE_EXTENSIONS:
+                        event.setDropAction(Qt.CopyAction)
+                        event.accept()
+                        return
+        event.ignore()
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        if event.mimeData().hasUrls():
+            self._load_images_from_urls(event.mimeData().urls())
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
 
     def add_image(self, pil_image):
         """添加一张图片到列表"""
@@ -574,25 +654,8 @@ class ImageMergerWindow(QMainWindow):
         self._rebuild_list()
 
     def _on_external_files_dropped(self, urls):
-        """处理从外部拖入的图片文件"""
-        added = 0
-        for url in urls:
-            if url.isLocalFile():
-                file_path = url.toLocalFile()
-                ext = os.path.splitext(file_path)[1].lower()
-                if ext in DragListWidget.IMAGE_EXTENSIONS:
-                    try:
-                        pil_image = Image.open(file_path)
-                        pil_image.load()  # 先加载像素数据再操作
-                        pil_image = pil_image.copy()
-                        pil_image.load()  # 确保 copy 后的数据独立于文件
-                        pil_image._filename = os.path.basename(file_path)
-                        self.add_image(pil_image)
-                        added += 1
-                    except Exception as e:
-                        print(f"加载图片失败: {file_path} - {e}")
-        if added > 0:
-            self.status_bar.showMessage(f"已拖入 {added} 张图片", 3000)
+        """处理从外部拖入的图片文件（委托给 _load_images_from_urls）"""
+        self._load_images_from_urls(urls)
 
     def remove_image(self, pil_image):
         """删除某张图片"""

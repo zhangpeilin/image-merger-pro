@@ -340,7 +340,7 @@ class ImageMergerTester:
             # 构造 URL 列表模拟外部拖入
             from PyQt5.QtCore import QUrl
             urls = [QUrl.fromLocalFile(tmp_path)]
-            self.window._on_external_files_dropped(urls)
+            self.window._load_images_from_urls(urls)
             QTest.qWait(300)
 
             assert len(self.window.image_data) == before + 1
@@ -361,6 +361,47 @@ class ImageMergerTester:
             self._result("外部拖入文件", True, f"添加1张, 文件名正确: {self.window.image_data[-1]._filename}")
         except Exception as e:
             self._result("外部拖入文件", False, str(e))
+            raise
+
+    def test_paste_file_urls(self):
+        """模拟从资源管理器复制图片文件后，在程序内 Ctrl+V 粘贴"""
+        try:
+            import tempfile as tf_mod
+            from PyQt5.QtCore import QUrl, QMimeData
+
+            # 创建临时图片文件
+            tmp_img = Image.new('RGB', (400, 300), color=(0, 100, 200))
+            tmp_path = os.path.join(tf_mod.gettempdir(), 'imagemerger_paste_test.png')
+            tmp_img.save(tmp_path)
+            assert os.path.exists(tmp_path)
+
+            # 构造带文件 URL 的剪贴板数据（模拟资源管理器复制文件）
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(tmp_path)])
+            self.app.clipboard().setMimeData(mime)
+
+            before = len(self.window.image_data)
+            self.window.paste_from_clipboard()
+            QTest.qWait(300)
+
+            assert len(self.window.image_data) == before + 1
+            # 验证文件名被记录
+            assert hasattr(self.window.image_data[-1], '_filename')
+            assert self.window.image_data[-1]._filename == 'imagemerger_paste_test.png'
+
+            # 验证 widget 显示文件名
+            widget = self._get_item_widget(len(self.window.image_data) - 1)
+            assert widget is not None
+            assert 'imagemerger_paste_test' in widget.name_label.text()
+
+            # 清理临时文件
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+            self._result("粘贴文件URL", True, f"从剪贴板文件URL粘贴成功: {tmp_path}")
+        except Exception as e:
+            self._result("粘贴文件URL", False, str(e))
             raise
 
     def test_highlight_no_crash(self):
@@ -436,6 +477,7 @@ class ImageMergerTester:
             self.test_thumbnail_preview()
             self.test_rapid_preview_clicks()
             self.test_external_file_drop()
+            self.test_paste_file_urls()
             self.test_highlight_no_crash()
             self.test_move_button_highlight()
             self.test_tray_minimize()
